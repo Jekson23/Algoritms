@@ -9,7 +9,8 @@ from typing import List, Tuple, Dict
 DT = 20  # дискретность в секундах
 DURATION_DAYS = 7
 TOTAL_POINTS = int((DURATION_DAYS * 24 * 3600) / DT)
-TIME_STAMPS = pd.date_range(start='2023-01-01', periods=TOTAL_POINTS, freq=f'{DT}S')
+# Используем 's' (строчная) для секунд, это стандартный алиас в pandas
+TIME_STAMPS = pd.date_range(start='2023-01-01', periods=TOTAL_POINTS, freq=f'{DT}s')
 
 # Параметры генерации дрейфов
 NUM_DRIFTS_MIN = 3
@@ -260,15 +261,63 @@ def run_detector(data: np.ndarray, method: str) -> Tuple[List[int], List[float]]
     return detector.states_history, detector.history_criteria
 
 def plot_results(data: np.ndarray, states: List[int], criteria: List[float], method_name: str, suffix: str):
-    fig = make_subplots(rows=2, cols=1, shared_xaxes=True, 
-                        vertical_spacing=0.05, row_heights=[0.7, 0.3],
-                        subplot_titles=(f'Данные и состояния ({method_name})', 'Критерий алгоритма'))
+    # Создаем 3 подграфика:
+    # 1. Сигнал
+    # 2. Карта состояний (цветная полоса)
+    # 3. Критерий
+    fig = make_subplots(
+        rows=3, cols=1, 
+        shared_xaxes=True, 
+        vertical_spacing=0.03, 
+        row_heights=[0.5, 0.15, 0.35],
+        subplot_titles=(
+            f'Сигнал ({method_name})', 
+            'Статус алгоритма', 
+            'Критерий'
+        )
+    )
 
-    # 1. График данных
-    fig.add_trace(go.Scatter(y=data, mode='lines', name='Сигнал', line=dict(color='black')), row=1, col=1)
+    # --- 1. ГРАФИК СИГНАЛА ---
+    fig.add_trace(
+        go.Scatter(
+            x=TIME_STAMPS, 
+            y=data, 
+            mode='lines', 
+            name='Сигнал', 
+            line=dict(color='black', width=1),
+            hoverinfo='x+y+name'
+        ), 
+        row=1, col=1
+    )
 
-    # 2. Облачные области состояний
-    # Нужно сгруппировать последовательные одинаковые состояния
+    # --- 2. КАРТА СОСТОЯНИЙ (Цветная полоса) ---
+    # Преобразуем состояния в числовые значения для heatmap
+    # STATE_SEARCH=0, STATE_MONITOR=1, STATE_DRIFT=2
+    # Но лучше сделать это через scatter с маркерами или bar, чтобы было четко видно переключения
+    
+    # Создадим массив для цветовой полосы
+    # Используем go.Scatter с fill='tozeroy' или просто большие маркеры
+    # Самый надежный способ для временных рядов состояний - go.Bar или go.Scatter step
+    
+    state_numeric = np.array(states)
+    
+    # Добавим следящую линию состояний
+    fig.add_trace(
+        go.Scatter(
+            x=TIME_STAMPS,
+            y=state_numeric + 1, # Сдвиг на 1, чтобы 0 был виден (y=1, 2, 3)
+            mode='lines',
+            line=dict(shape='hv', color='blue', width=2),
+            name='Состояние',
+            hovertext=[STATE_NAMES[s] for s in states],
+            hoverinfo='x+text',
+            showlegend=False
+        ),
+        row=2, col=1
+    )
+    
+    # Закрасим фон второго графика цветами состояний
+    # Для этого добавим прямоугольники на второй сабплот
     state_segments = []
     if len(states) > 0:
         current_state = states[0]
@@ -281,43 +330,82 @@ def plot_results(data: np.ndarray, states: List[int], criteria: List[float], met
                 start_idx = i
         state_segments.append((start_idx, len(states), current_state))
 
+    y_min_2, y_max_2 = 0.5, 3.5 # Границы по Y для второго графика
+    
     for start, end, state in state_segments:
         color = STATE_COLORS.get(state, 'gray')
-        name = STATE_NAMES.get(state, "Unknown")
-        # Добавляем прямоугольник
-        # Корректируем индекс end, чтобы не выходить за границы
+        # Корректируем индексы
         x0_idx = min(start, len(TIME_STAMPS) - 1)
         x1_idx = min(end, len(TIME_STAMPS) - 1)
         
+        # Прямоугольник на втором графике (полоса состояний)
         fig.add_shape(
             type="rect",
             x0=TIME_STAMPS[x0_idx],
             x1=TIME_STAMPS[x1_idx],
-            y0=min(data),
-            y1=max(data),
+            y0=y_min_2,
+            y1=y_max_2,
             fillcolor=color,
             line=dict(width=0),
-            row=1, col=1,
-            legendgroup=name,
-            showlegend=True,
-            name=name
+            row=2, col=1,
+            showlegend=False
         )
-
-    # 3. График критерия
-    fig.add_trace(go.Scatter(y=criteria, mode='lines', name='Критерий', line=dict(color='blue', width=1)), row=2, col=1)
     
-    # Линии порогов (примерные, т.к. они динамические, возьмем средние или макс для визуализации идеи)
-    # Для наглядности просто покажем уровень 3.0 как условный "тревожный"
-    fig.add_hline(y=3.0, line_dash="dash", line_color="red", annotation_text="Порог дрейфа (пример)", row=2, col=1)
-    fig.add_hline(y=1.5, line_dash="dot", line_color="green", annotation_text="Порог стабильности", row=2, col=1)
+    # Настроим оси второго графика
+    fig.update_yaxes(range=[y_min_2, y_max_2], tickvals=[1, 2, 3], ticktext=["Поиск", "Мониторинг", "ДРЕЙФ"], row=2, col=1)
 
-    fig.update_layout(
-        title=f"Алгоритм: {method_name} - {suffix}",
-        height=800,
-        hovermode='x unified',
-        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1)
+
+    # --- 3. ГРАФИК КРИТЕРИЯ ---
+    fig.add_trace(
+        go.Scatter(
+            x=TIME_STAMPS, 
+            y=criteria, 
+            mode='lines', 
+            name='Критерий', 
+            line=dict(color='blue', width=1),
+            hoverinfo='x+y+name'
+        ), 
+        row=3, col=1
     )
     
+    # Пороговые линии (статичные для визуализации, хотя в коде они динамические)
+    # Мы не знаем точные значения в каждый момент, но обычно threshold_drift=3.0, stability=1.5
+    fig.add_hline(
+        y=3.0, line_dash="dash", line_color="red", 
+        annotation_text="Порог дрейфа (~3σ)", 
+        annotation_font_size=10,
+        row=3, col=1
+    )
+    fig.add_hline(
+        y=1.5, line_dash="dot", line_color="green", 
+        annotation_text="Порог возврата (~1.5σ)", 
+        annotation_font_size=10,
+        row=3, col=1
+    )
+
+    # --- ОБЩИЕ НАСТРОЙКИ ---
+    fig.update_layout(
+        title=f"Анализ дрейфа: {method_name} ({suffix})",
+        height=900,
+        hovermode='x unified',
+        # Легенда теперь компактная, только для сигнала и критерия
+        legend=dict(
+            orientation="h", 
+            yanchor="bottom", 
+            y=1.02, 
+            xanchor="center", 
+            x=0.5
+        ),
+        margin=dict(l=50, r=50, t=60, b=50)
+    )
+    
+    # Форматирование дат на оси X (только на нижнем графике, остальные скрыты из-за shared_xaxes)
+    fig.update_xaxes(
+        tickformat="%Y-%m-%d<br>%H:%M", 
+        tickangle=45,
+        row=3, col=1
+    )
+
     filename = f"drift_analysis_{method_name}_{suffix}.html"
     fig.write_html(filename)
     print(f"График сохранен: {filename}")
